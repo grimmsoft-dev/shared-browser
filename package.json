@@ -1,0 +1,12 @@
+{
+  "name": "shared-browser",
+  "version": "1.0.0",
+  "description": "A tiny web browser that mirrors what you see (video + sound) to other computers on your local network.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

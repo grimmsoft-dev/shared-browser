@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Shared Browser</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #1b1c20; color: #e8e8ea; font: 13px "Segoe UI", system-ui, sans-serif; user-select: none; overflow: hidden; }
+  #bar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid #2c2d33; }
+  button { background: transparent; color: inherit; border: 0; border-radius: 6px; height: 30px; min-width: 30px; font-size: 16px; cursor: pointer; }
+  button:hover:not(:disabled) { background: #2f3037; }
+  button:disabled { opacity: .3; cursor: default; }
+  #url { flex: 1; min-width: 80px; height: 30px; border-radius: 15px; border: 1px solid #34353c; background: #26272c; color: #fff; padding: 0 14px; font: inherit; outline: none; }
+  #url:focus { border-color: #5b8cff; }
+  #share { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 10px; border-radius: 15px; background: #26272c; white-space: nowrap; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: #666; }
+  .live #dot { background: #ff4b4b; box-shadow: 0 0 6px #ff4b4b; }
+  #addr { cursor: pointer; font-variant-numeric: tabular-nums; }
+  #addr:hover { text-decoration: underline; }
+  #count { color: #9a9ba3; }
+  #toggle { font-size: 12px; padding: 0 10px; height: 24px; border-radius: 12px; background: #3a3b43; }
+  .live #toggle { background: #7a2727; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="back" title="Back (Alt+Left)">&#8592;</button>
+  <button id="fwd" title="Forward (Alt+Right)">&#8594;</button>
+  <button id="reload" title="Reload (F5)">&#8635;</button>
+  <input id="url" spellcheck="false" placeholder="Search or type a web address">
+  <div id="share" title="Open this address in a browser on another computer on your network">
+    <span id="dot"></span>
+    <span id="addr">starting…</span>
+    <span id="count"></span>
+    <button id="toggle">Stop</button>
+  </div>
+</div>
+<script src="ui.js"></script>
+</body>
+</html>

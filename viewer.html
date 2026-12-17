@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Browser - Watching</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #e8e8ea; font: 15px "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #cursor { position: fixed; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: rgba(255, 80, 80, .85); border: 2px solid #fff; pointer-events: none; display: none; z-index: 2; }
+  #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: rgba(0, 0, 0, .78); z-index: 3; text-align: center; padding: 20px; }
+  #overlay.hidden { display: none; }
+  #status { font-size: 18px; }
+  button { font: inherit; font-size: 18px; padding: 12px 28px; border-radius: 26px; border: 0; background: #5b8cff; color: #fff; cursor: pointer; }
+  button:hover { background: #7aa2ff; }
+  #fs { position: fixed; right: 14px; bottom: 14px; z-index: 4; font-size: 13px; padding: 8px 14px; background: rgba(40, 40, 46, .8); opacity: 0; transition: opacity .2s; }
+  body:hover #fs { opacity: 1; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline></video>
+<div id="cursor"></div>
+<div id="overlay">
+  <div id="status">Connecting…</div>
+  <button id="join" hidden>Click to watch with sound</button>
+</div>
+<button id="fs">Full screen</button>
+
+<script>
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const statusEl = document.getElementById('status');
+const join = document.getElementById('join');
+const cursor = document.getElementById('cursor');
+
+let id = null;
+let pc = null;
+let started = false; // user has clicked, so sound is allowed
+let live = false;
+
+function show(text, button) {
+  overlay.classList.remove('hidden');
+  statusEl.textContent = text;
+  join.hidden = !button;
+}
+
+function refresh() {
+  if (!live) return;
+  if (started) { overlay.classList.add('hidden'); video.muted = false; video.play().catch(() => {}); }
+  else show('The host is sharing their browser.', true);
+}
+
+join.onclick = () => { started = true; refresh(); };
+document.getElementById('fs').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+};
+
+function stereo(sdp) {
+  return sdp.replace(/a=fmtp:(\d+) (.*useinbandfec=1[^\r\n]*)/g, (m, pt, rest) =>
+    /stereo=1/.test(rest) ? m : `a=fmtp:${pt} ${rest};stereo=1;sprop-stereo=1`
+  );
+}
+
+function iceDone(p) {
+  return new Promise((resolve) => {
+    if (p.iceGatheringState === 'complete') return resolve();
+    const t = setTimeout(resolve, 1500);
+    p.addEventListener('icegatheringstatechange', () => {
+      if (p.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+    });
+  });
+}
+
+function placeCursor(m) {
+  if (m.hide || !video.videoWidth) { cursor.style.display = 'none'; return; }
+  const scale = Math.min(innerWidth / video.videoWidth, innerHeight / video.videoHeight);
+  const w = video.videoWidth * scale, h = video.videoHeight * scale;
+  cursor.style.left = (innerWidth - w) / 2 + m.x * w + 'px';
+  cursor.style.top = (innerHeight - h) / 2 + m.y * h + 'px';
+  cursor.style.display = 'block';
+}
+
+async function onOffer(sdp) {
+  if (pc) pc.close();
+  const p = (pc = new RTCPeerConnection());
+  p.ontrack = (e) => {
+    if (video.srcObject !== e.streams[0]) video.srcObject = e.streams[0];
+    live = true;
+    video.muted = !started;
+    video.play().catch(() => {});
+    refresh();
+  };
+  p.ondatachannel = (e) => { e.channel.onmessage = (m) => placeCursor(JSON.parse(m.data)); };
+  p.onconnectionstatechange = () => {
+    if (p !== pc) return;
+    if (p.connectionState === 'failed') { live = false; show('Connection lost. Reconnecting…'); reconnect(); }
+  };
+  await p.setRemoteDescription({ type: 'offer', sdp });
+  const answer = await p.createAnswer();
+  await p.setLocalDescription({ type: 'answer', sdp: stereo(answer.sdp) });
+  await iceDone(p);
+  await fetch('/signal?id=' + id, { method: 'POST', body: JSON.stringify({ type: 'answer', sdp: p.localDescription.sdp }) });
+}
+
+let es = null;
+function connect() {
+  es = new EventSource('/events');
+  es.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'hello') { id = m.id; if (!m.sharing) show('The host has paused sharing.'); else show('Connecting…'); }
+    else if (m.type === 'offer') onOffer(m.sdp).catch((err) => show('Could not connect: ' + err.message));
+    else if (m.type === 'paused') { live = false; cursor.style.display = 'none'; if (pc) pc.close(); video.srcObject = null; show('The host has paused sharing.'); }
+    else if (m.type === 'resumed') show('Connecting…');
+  };
+  es.onerror = () => {
+    live = false;
+    cursor.style.display = 'none';
+    show('Waiting for the host… (is Shared Browser open?)');
+  };
+}
+function reconnect() { if (es) es.close(); setTimeout(connect, 500); }
+connect();
+</script>
+</body>
+</html>
