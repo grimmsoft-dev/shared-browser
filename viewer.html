@@ -35,7 +35,8 @@ const cursor = document.getElementById('cursor');
 
 let id = null;
 let pc = null;
-let started = false; // user has clicked, so sound is allowed
+// Opened from the Shared Browser app's Connect button: start straight away with sound.
+let started = new URLSearchParams(location.search).has('auto');
 let live = false;
 
 function show(text, button) {
@@ -46,7 +47,7 @@ function show(text, button) {
 
 function refresh() {
   if (!live) return;
-  if (started) { overlay.classList.add('hidden'); video.muted = false; video.play().catch(() => {}); }
+  if (started) { overlay.classList.add('hidden'); video.muted = false; video.play().catch(() => { started = false; refresh(); }); }
   else show('The host is sharing their browser.', true);
 }
 

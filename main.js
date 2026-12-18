@@ -4,12 +4,16 @@
 
 const { app, BrowserWindow, WebContentsView, ipcMain, session, screen, Menu, clipboard } = require('electron');
 const http = require('http');
+const dgram = require('dgram');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const TOOLBAR_H = 46;
 const BASE_PORT = 8477;
+const DISCOVERY_PORT = 8478;
+const instanceId = crypto.randomBytes(8).toString('hex');
 const HOME = 'https://www.google.com';
 
 // Hand viewers our real LAN address so the connection is made directly.
@@ -17,7 +21,8 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 
 let win, view, server;
 let port = BASE_PORT;
-let sharing = true;
+let sharing = false;
+let watching = null; // { name, origin } of the host we are watching
 let htmlFullscreen = false;
 let nextId = 1;
 const viewers = new Map(); // id -> SSE response
@@ -48,6 +53,53 @@ function toUrl(text) {
   return 'https://www.google.com/search?q=' + encodeURIComponent(t);
 }
 
+// A short code that stands for this computer's network address, for when the
+// automatic search cannot reach the other computer (for example a different wifi).
+const CODE_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const PORT_SPAN = 21;
+
+function makeCode() {
+  const parts = lanAddress().split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !(n >= 0 && n <= 255))) return '';
+  let n = (((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3]) * PORT_SPAN + (port - BASE_PORT);
+  let out = '';
+  for (let i = 0; i < 8; i++) { out = CODE_CHARS[n % 32] + out; n = Math.floor(n / 32); }
+  return out.slice(0, 4) + '-' + out.slice(4);
+}
+
+function readCode(text) {
+  const t = String(text || '').toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  if (t.length !== 8) return null;
+  let n = 0;
+  for (const ch of t) {
+    const v = CODE_CHARS.indexOf(ch);
+    if (v < 0) return null;
+    n = n * 32 + v;
+  }
+  const p = BASE_PORT + (n % PORT_SPAN);
+  let ip = Math.floor(n / PORT_SPAN);
+  if (ip > 0xffffffff) return null;
+  const parts = [];
+  for (let i = 0; i < 4; i++) { parts.unshift(ip % 256); ip = Math.floor(ip / 256); }
+  return `http://${parts.join('.')}:${p}`;
+}
+
+// Is a Shared Browser really sharing at this address? Resolves with its name, or null.
+function probe(origin) {
+  return new Promise((resolve) => {
+    const req = http.get(origin + '/who', { timeout: 2500 }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; if (body.length > 500) req.destroy(); });
+      res.on('end', () => {
+        try { const m = JSON.parse(body); resolve(m.app === 'shared-browser' ? String(m.name || 'another computer').slice(0, 40) : null); }
+        catch { resolve(null); }
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
+
 function ui(channel, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
 }
@@ -65,6 +117,7 @@ function sendState() {
   ui('state', {
     url: wc.getURL(),
     title: wc.getTitle(),
+    watching: watching ? watching.name : null,
     loading: wc.isLoading(),
     canBack: wc.navigationHistory.canGoBack(),
     canForward: wc.navigationHistory.canGoForward(),
@@ -73,13 +126,13 @@ function sendState() {
 }
 
 function sendShare() {
-  ui('share', { sharing, address: `http://${lanAddress()}:${port}`, viewers: viewers.size });
+  ui('share', { sharing, address: `http://${lanAddress()}:${port}`, code: makeCode(), viewers: viewers.size });
 }
 
 function layout() {
   if (!win || !view) return;
   const [w, h] = win.getContentSize();
-  if (htmlFullscreen) view.setBounds({ x: 0, y: 0, width: w, height: h });
+  if (htmlFullscreen || win.isFullScreen()) view.setBounds({ x: 0, y: 0, width: w, height: h });
   else view.setBounds({ x: 0, y: TOOLBAR_H, width: w, height: Math.max(0, h - TOOLBAR_H) });
 }
 
@@ -96,6 +149,12 @@ function startServer() {
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       fs.createReadStream(path.join(__dirname, 'viewer.html')).pipe(res);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/who') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ app: 'shared-browser', name: os.hostname(), sharing }));
       return;
     }
 
@@ -144,6 +203,70 @@ function startServer() {
   server.listen(port, '0.0.0.0');
 
   setInterval(() => { for (const res of viewers.values()) res.write(': ping\n\n'); }, 20000);
+}
+
+// ---------- finding each other on the network (no addresses to type) ----------
+
+function broadcastAddresses() {
+  const out = new Set(['255.255.255.255']);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family !== 'IPv4') continue;
+      const ip = a.address.split('.').map(Number);
+      const mask = a.netmask.split('.').map(Number);
+      out.add(ip.map((b, i) => b | (~mask[i] & 255)).join('.'));
+    }
+  }
+  return [...out];
+}
+
+// While sharing, answer "is anyone sharing?" calls from other copies of this app.
+function startBeacon() {
+  const beacon = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  beacon.on('error', (e) => console.error('discovery:', e.message));
+  beacon.on('message', (buf, from) => {
+    let m;
+    try { m = JSON.parse(buf); } catch { return; }
+    if (!m || m.t !== 'sb-find' || m.id === instanceId || !sharing) return;
+    const reply = JSON.stringify({ t: 'sb-here', id: instanceId, name: os.hostname(), port });
+    beacon.send(reply, from.port, from.address, () => {});
+  });
+  beacon.bind(DISCOVERY_PORT);
+}
+
+function findHost() {
+  return new Promise((resolve) => {
+    const sock = dgram.createSocket('udp4');
+    let done = false;
+    let repeat;
+    const finish = (host) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      clearInterval(repeat);
+      try { sock.close(); } catch {}
+      resolve(host);
+    };
+    const timeout = setTimeout(() => finish(null), 2500);
+    sock.on('error', () => finish(null));
+    sock.on('message', (buf, from) => {
+      try {
+        const m = JSON.parse(buf);
+        const p = Number(m.port);
+        if (m.t !== 'sb-here' || m.id === instanceId || !(p > 0 && p < 65536)) return;
+        finish({ name: String(m.name || 'another computer').slice(0, 40), origin: `http://${from.address}:${p}` });
+      } catch {}
+    });
+    sock.bind(0, () => {
+      sock.setBroadcast(true);
+      const ask = () => {
+        const msg = JSON.stringify({ t: 'sb-find', id: instanceId });
+        for (const addr of broadcastAddresses()) sock.send(msg, DISCOVERY_PORT, addr, () => {});
+      };
+      ask();
+      repeat = setInterval(ask, 500);
+    });
+  });
 }
 
 // ---------- mouse pointer for viewers ----------
@@ -203,6 +326,15 @@ function createWindow() {
     if (/^https?:/i.test(url)) wc.loadURL(url);
     return { action: 'deny' };
   });
+  wc.on('did-navigate', (_e, url) => {
+    if (watching && !url.startsWith(watching.origin)) watching = null;
+  });
+  // Esc leaves full screen (the toolbar is hidden there, so there is no button for it).
+  const escLeaves = (_e, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape' && win.isFullScreen() && !htmlFullscreen) win.setFullScreen(false);
+  };
+  wc.on('before-input-event', escLeaves);
+  win.webContents.on('before-input-event', escLeaves);
   for (const ev of ['did-navigate', 'did-navigate-in-page', 'did-start-loading', 'did-stop-loading', 'page-title-updated']) {
     wc.on(ev, sendState);
   }
@@ -214,7 +346,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'ui.html'));
   win.webContents.once('did-finish-load', () => { sendShare(); sendState(); });
 
-  const startUrl = process.argv.slice(1).find((a) => /^https?:\/\//i.test(a));
+  const startUrl = process.argv.slice(1).find((a) => /^(https?|file):\/\//i.test(a));
   wc.loadURL(startUrl || HOME);
 
   win.on('closed', () => { win = null; view = null; });
@@ -250,6 +382,30 @@ ipcMain.on('forward', () => view.webContents.navigationHistory.goForward());
 ipcMain.on('reload', () => (view.webContents.isLoading() ? view.webContents.stop() : view.webContents.reload()));
 ipcMain.on('copy', (_e, text) => clipboard.writeText(String(text)));
 ipcMain.on('signal-out', (_e, id, data) => { const res = viewers.get(id); if (res) sse(res, data); });
+ipcMain.on('connect', async () => {
+  ui('connect-status', 'searching');
+  const host = await findHost();
+  if (!host || !view) return ui('connect-status', 'none');
+  watching = host;
+  view.webContents.loadURL(host.origin + '/?auto=1');
+  ui('connect-status', 'ok');
+});
+ipcMain.on('connect-code', async (_e, text) => {
+  const origin = readCode(text);
+  if (!origin) return ui('connect-status', 'badcode');
+  ui('connect-status', 'searching');
+  const name = await probe(origin);
+  if (!name || !view) return ui('connect-status', 'unreachable');
+  watching = { name, origin };
+  view.webContents.loadURL(origin + '/?auto=1');
+  ui('connect-status', 'ok');
+});
+ipcMain.on('disconnect', () => {
+  watching = null;
+  const history = view.webContents.navigationHistory;
+  if (history.canGoBack()) history.goBack();
+  else view.webContents.loadURL(HOME);
+});
 ipcMain.on('rejoin', () => { if (sharing) for (const id of viewers.keys()) uiCall('hostJoin', id); });
 ipcMain.on('toggle-share', () => {
   sharing = !sharing;
@@ -267,6 +423,7 @@ app.whenReady().then(() => {
   createWindow();
   win.setMenuBarVisibility(false);
   startServer();
+  startBeacon();
   trackCursor();
 });
 

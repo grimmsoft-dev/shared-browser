@@ -6,6 +6,7 @@
 <title>Shared Browser</title>
 <style>
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: #1b1c20; color: #e8e8ea; font: 13px "Segoe UI", system-ui, sans-serif; user-select: none; overflow: hidden; }
   #bar { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-bottom: 1px solid #2c2d33; }
   button { background: transparent; color: inherit; border: 0; border-radius: 6px; height: 30px; min-width: 30px; font-size: 16px; cursor: pointer; }
@@ -13,14 +14,17 @@
   button:disabled { opacity: .3; cursor: default; }
   #url { flex: 1; min-width: 80px; height: 30px; border-radius: 15px; border: 1px solid #34353c; background: #26272c; color: #fff; padding: 0 14px; font: inherit; outline: none; }
   #url:focus { border-color: #5b8cff; }
-  #share { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 10px; border-radius: 15px; background: #26272c; white-space: nowrap; }
-  #dot { width: 9px; height: 9px; border-radius: 50%; background: #666; }
-  .live #dot { background: #ff4b4b; box-shadow: 0 0 6px #ff4b4b; }
-  #addr { cursor: pointer; font-variant-numeric: tabular-nums; }
-  #addr:hover { text-decoration: underline; }
-  #count { color: #9a9ba3; }
-  #toggle { font-size: 12px; padding: 0 10px; height: 24px; border-radius: 12px; background: #3a3b43; }
-  .live #toggle { background: #7a2727; }
+  #live { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: 15px; background: #26272c; white-space: nowrap; cursor: pointer; }
+  #live:hover { background: #2f3037; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: #ff4b4b; box-shadow: 0 0 6px #ff4b4b; }
+  .pill { font-size: 13px; font-weight: 600; padding: 0 16px; border-radius: 15px; white-space: nowrap; }
+  #toggle { background: #3d6fe0; color: #fff; }
+  #toggle:hover:not(:disabled) { background: #5b8cff; }
+  #toggle.on { background: #8a2b2b; }
+  #toggle.on:hover { background: #a83636; }
+  #connect { background: #34353c; }
+  #connect:hover:not(:disabled) { background: #44454e; }
+  #connect:disabled { opacity: .7; }
 </style>
 </head>
 <body>
@@ -29,12 +33,11 @@
   <button id="fwd" title="Forward (Alt+Right)">&#8594;</button>
   <button id="reload" title="Reload (F5)">&#8635;</button>
   <input id="url" spellcheck="false" placeholder="Search or type a web address">
-  <div id="share" title="Open this address in a browser on another computer on your network">
-    <span id="dot"></span>
-    <span id="addr">starting…</span>
-    <span id="count"></span>
-    <button id="toggle">Stop</button>
+  <div id="live" hidden title="Click to show a connection code (also copies a link for ordinary browsers)">
+    <span id="dot"></span><span id="count"></span>
   </div>
+  <button id="toggle" class="pill" title="Let others on your network watch this browser">Share</button>
+  <button id="connect" class="pill" title="Watch someone on your network who is sharing">Connect</button>
 </div>
 <script src="ui.js"></script>
 </body>

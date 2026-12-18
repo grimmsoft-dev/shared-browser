@@ -8,31 +8,72 @@ $('back').onclick = () => api.send('back');
 $('fwd').onclick = () => api.send('forward');
 $('reload').onclick = () => api.send('reload');
 $('toggle').onclick = () => api.send('toggle-share');
+// After a search finds no one, the address bar takes a connection code instead.
+let codeMode = false;
+const PLACEHOLDER = url.placeholder;
+function setCodeMode(on, hint) {
+  codeMode = on;
+  url.placeholder = on ? hint || 'Type the code from the other computer and press Enter' : PLACEHOLDER;
+  if (on) { url.value = ''; url.focus(); }
+}
 url.onkeydown = (e) => {
-  if (e.key === 'Enter') { api.send('go', url.value); url.blur(); }
+  if (e.key === 'Escape' && codeMode) { setCodeMode(false); url.blur(); return; }
+  if (e.key !== 'Enter') return;
+  if (codeMode) { api.send('connect-code', url.value); return; }
+  api.send('go', url.value);
+  url.blur();
 };
+url.onblur = () => { if (codeMode && !url.value) setCodeMode(false); };
 url.onfocus = () => url.select();
 
 let address = '';
-$('addr').onclick = () => {
+let viewerCount = '';
+let code = '';
+let showingCode = null;
+$('live').onclick = () => {
   if (!address) return;
   api.send('copy', address);
-  $('addr').textContent = 'copied!';
-  setTimeout(() => ($('addr').textContent = address.replace('http://', '')), 900);
+  $('count').textContent = code ? `Code: ${code}` : 'Link copied';
+  clearTimeout(showingCode);
+  showingCode = setTimeout(() => { showingCode = null; $('count').textContent = viewerCount; }, 8000);
 };
 
+let watching = false;
+let searching = false;
+$('connect').onclick = () => api.send(watching ? 'disconnect' : 'connect');
+
+function connectLabel() {
+  if (searching) return;
+  $('connect').textContent = watching ? 'Disconnect' : 'Connect';
+}
+
 api.on('state', (s) => {
-  if (document.activeElement !== url) url.value = s.url;
+  watching = !!s.watching;
+  if (document.activeElement !== url && !codeMode) url.value = s.watching ? 'Watching ' + s.watching : s.url;
   $('back').disabled = !s.canBack;
   $('fwd').disabled = !s.canForward;
   $('reload').innerHTML = s.loading ? '&#10005;' : '&#8635;';
+  connectLabel();
 });
 api.on('share', (s) => {
   address = s.address;
-  $('share').classList.toggle('live', s.sharing);
-  $('addr').textContent = s.address.replace('http://', '');
-  $('count').textContent = s.sharing ? `· ${s.viewers} watching` : '· sharing off';
-  $('toggle').textContent = s.sharing ? 'Stop' : 'Share';
+  code = s.code;
+  viewerCount = `${s.viewers} watching`;
+  $('live').hidden = !s.sharing;
+  if (!showingCode) $('count').textContent = viewerCount;
+  $('toggle').textContent = s.sharing ? 'Stop sharing' : 'Share';
+  $('toggle').classList.toggle('on', s.sharing);
+});
+api.on('connect-status', (status) => {
+  const b = $('connect');
+  if (status === 'searching') { searching = true; b.disabled = true; b.textContent = 'Searching…'; return; }
+  b.disabled = false;
+  searching = false;
+  connectLabel();
+  if (status === 'ok') { setCodeMode(false); url.blur(); }
+  else if (status === 'none') setCodeMode(true, 'No one found nearby. Type the code from the other computer and press Enter');
+  else if (status === 'badcode') setCodeMode(true, 'That code is not right. Codes look like ABCD-1234');
+  else if (status === 'unreachable') setCodeMode(true, 'Could not reach that computer. Check the code, or the two wifi networks may be kept apart');
 });
 api.on('focus-url', () => url.focus());
 
