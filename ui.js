@@ -117,6 +117,36 @@ function stereo(sdp) {
   );
 }
 
+// WebRTC starts video at a trickle and shrinks the picture when unsure of the
+// network. On a home network there is plenty of room, so start high and stay high.
+function boost(sdp) {
+  const at = sdp.indexOf('m=video');
+  if (at < 0) return sdp;
+  const end = sdp.indexOf('\r\nm=', at);
+  let video = end < 0 ? sdp.slice(at) : sdp.slice(at, end);
+  const extra = 'x-google-start-bitrate=10000;x-google-min-bitrate=3000;x-google-max-bitrate=25000';
+  for (const m of [...video.matchAll(/a=rtpmap:(\d+) (H264|VP8|VP9|AV1)\/90000/g)]) {
+    const pt = m[1];
+    const fmtp = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    if (fmtp.test(video)) video = video.replace(fmtp, (line) => `${line};${extra}`);
+    else video = video.replace(m[0], `${m[0]}\r\na=fmtp:${pt} ${extra}`);
+  }
+  return sdp.slice(0, at) + video + (end < 0 ? '' : sdp.slice(end));
+}
+
+// Prefer H.264: graphics cards encode and decode it themselves, which keeps full
+// resolution affordable on both computers.
+function preferH264(pc) {
+  try {
+    const tr = pc.getTransceivers().find((t) => t.sender.track?.kind === 'video');
+    const codecs = RTCRtpSender.getCapabilities('video').codecs;
+    const first = codecs.filter((c) => /h264/i.test(c.mimeType));
+    if (tr && first.length) tr.setCodecPreferences([...first, ...codecs.filter((c) => !/h264/i.test(c.mimeType))]);
+  } catch (e) {
+    console.warn('codec preference', e);
+  }
+}
+
 function iceDone(pc) {
   return new Promise((resolve) => {
     if (pc.iceGatheringState === 'complete') return resolve();
@@ -141,6 +171,7 @@ window.hostJoin = async (id) => {
   const dc = pc.createDataChannel('cursor', { ordered: false, maxRetransmits: 0 });
   peers.set(id, { pc, dc });
   s.getTracks().forEach((t) => pc.addTrack(t, s));
+  preferH264(pc);
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') drop(id);
   };
@@ -161,14 +192,16 @@ api.on('signal-in', async (id, msg) => {
   const p = peers.get(id);
   if (!p || msg.type !== 'answer') return;
   try {
-    await p.pc.setRemoteDescription({ type: 'answer', sdp: stereo(msg.sdp) });
+    await p.pc.setRemoteDescription({ type: 'answer', sdp: boost(stereo(msg.sdp)) });
     // Local network: spend bandwidth freely for a sharp picture.
     for (const sender of p.pc.getSenders()) {
       if (sender.track?.kind !== 'video') continue;
       const params = sender.getParameters();
       if (!params.encodings?.length) continue;
-      params.encodings[0].maxBitrate = 12_000_000;
+      params.degradationPreference = 'maintain-resolution'; // never blur; drop frames first
+      params.encodings[0].maxBitrate = 25_000_000;
       params.encodings[0].maxFramerate = 30;
+      params.encodings[0].scaleResolutionDownBy = 1;
       await sender.setParameters(params);
     }
   } catch (e) {

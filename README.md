@@ -9,7 +9,7 @@ Run **Start Shared Browser.bat** on both computers (Node.js is needed for the fi
 1. On the computer you browse on, click **Share**.
 2. On the other computer, click **Connect**. It finds the sharing computer by itself and starts playing.
 
-The first time, Windows Firewall asks whether to allow the app: tick **Private networks** and allow it, or the other computer cannot connect.
+Before the first use, run **Allow Through Firewall.bat** once on each computer and accept the administrator prompt. Without it Windows Firewall blocks the other computer. It only opens the app on networks marked Private, so your home network must be set to Private in Windows on both computers.
 
 ### If Connect finds no one
 
