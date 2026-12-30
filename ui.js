@@ -8,6 +8,7 @@ $('back').onclick = () => api.send('back');
 $('fwd').onclick = () => api.send('forward');
 $('reload').onclick = () => api.send('reload');
 $('toggle').onclick = () => api.send('toggle-share');
+$('obs').onclick = () => api.send('toggle-obs');
 // After a search finds no one, the address bar takes a connection code instead.
 let codeMode = false;
 const PLACEHOLDER = url.placeholder;
@@ -61,8 +62,18 @@ api.on('share', (s) => {
   viewerCount = `${s.viewers} watching`;
   $('live').hidden = !s.sharing;
   if (!showingCode) $('count').textContent = viewerCount;
-  $('toggle').textContent = s.sharing ? 'Stop sharing' : 'Share';
-  $('toggle').classList.toggle('on', s.sharing);
+  const page = s.sharing && s.mode !== 'obs', obs = s.sharing && s.mode === 'obs';
+  $('toggle').textContent = page ? 'Stop sharing' : 'Share';
+  $('toggle').classList.toggle('on', page);
+  $('obs').textContent = obs ? 'Stop sharing OBS' : 'Share OBS';
+  $('obs').classList.toggle('on', obs);
+});
+api.on('obs-status', () => {
+  // OBS is closed, or its plugin is switched off
+  const b = $('obs');
+  b.textContent = 'OBS is not ready';
+  b.disabled = true;
+  setTimeout(() => { b.disabled = false; b.textContent = 'Share OBS'; }, 2500);
 });
 api.on('connect-status', (status) => {
   const b = $('connect');

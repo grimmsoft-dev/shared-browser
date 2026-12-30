@@ -13,6 +13,7 @@ const path = require('path');
 const TOOLBAR_H = 46;
 const BASE_PORT = 8477;
 const DISCOVERY_PORT = 8478;
+const OBS_PORT = 8479; // where the OBS plugin (obs-lil-share) hands over its stream, on this computer only
 const instanceId = crypto.randomBytes(8).toString('hex');
 const HOME = 'https://www.google.com';
 
@@ -22,6 +23,7 @@ app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 let win, view, server;
 let port = BASE_PORT;
 let sharing = false;
+let mode = 'page'; // what is shared: this browser's page, or what OBS shows ('obs')
 let watching = null; // { name, origin } of the host we are watching
 let htmlFullscreen = false;
 let nextId = 1;
@@ -126,7 +128,7 @@ function sendState() {
 }
 
 function sendShare() {
-  ui('share', { sharing, address: `http://${lanAddress()}:${port}`, code: makeCode(), viewers: viewers.size });
+  ui('share', { sharing, mode, address: `http://${lanAddress()}:${port}`, code: makeCode(), viewers: viewers.size });
 }
 
 function layout() {
@@ -166,8 +168,8 @@ function startServer() {
         Connection: 'keep-alive',
       });
       viewers.set(id, res);
-      sse(res, { type: 'hello', id, sharing });
-      if (sharing) uiCall('hostJoin', id);
+      sse(res, { type: 'hello', id, sharing, mode });
+      if (sharing && mode === 'page') uiCall('hostJoin', id);
       sendShare();
       req.on('close', () => {
         viewers.delete(id);
@@ -192,6 +194,25 @@ function startServer() {
       return;
     }
 
+    // What OBS shows, passed straight through from the plugin while "Share OBS" is on.
+    if (req.method === 'GET' && url.pathname === '/obs/stream') {
+      if (!sharing || mode !== 'obs') { res.writeHead(404).end(); return; }
+      const up = http.get({ host: '127.0.0.1', port: obsPort(), path: '/stream' }, (from) => {
+        res.writeHead(from.statusCode, {
+          'Content-Type': 'video/mp4',
+          'Cache-Control': 'no-store',
+          'X-Stream-Mime': from.headers['x-stream-mime'] || '',
+        });
+        res.socket.setNoDelay(true);
+        from.pipe(res);
+        obsStreams.add(up);
+        from.on('close', () => { obsStreams.delete(up); res.end(); });
+      });
+      up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      req.on('close', () => { obsStreams.delete(up); up.destroy(); });
+      return;
+    }
+
     res.writeHead(404).end();
   });
 
@@ -203,6 +224,38 @@ function startServer() {
   server.listen(port, '0.0.0.0');
 
   setInterval(() => { for (const res of viewers.values()) res.write(': ping\n\n'); }, 20000);
+}
+
+// ---------- OBS ----------
+
+const obsStreams = new Set(); // streams being passed on to viewers
+
+// The plugin's port, read from its own settings in case it was changed there.
+function obsPort() {
+  try {
+    const file = path.join(app.getPath('appData'), 'obs-studio', 'plugin_config', 'obs-lil-share', 'settings.json');
+    const p = Number(JSON.parse(fs.readFileSync(file, 'utf8')).port);
+    if (p >= 1024 && p <= 65535) return p;
+  } catch {}
+  return OBS_PORT;
+}
+
+// Is OBS open with the plugin switched on?
+function obsReady() {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port: obsPort(), path: '/who', timeout: 1500 }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; if (body.length > 500) req.destroy(); });
+      res.on('end', () => { try { resolve(JSON.parse(body).app === 'obs-lil-share'); } catch { resolve(false); } });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+  });
+}
+
+function stopObsStreams() {
+  for (const up of obsStreams) up.destroy();
+  obsStreams.clear();
 }
 
 // ---------- finding each other on the network (no addresses to type) ----------
@@ -406,8 +459,24 @@ ipcMain.on('disconnect', () => {
   if (history.canGoBack()) history.goBack();
   else view.webContents.loadURL(HOME);
 });
-ipcMain.on('rejoin', () => { if (sharing) for (const id of viewers.keys()) uiCall('hostJoin', id); });
+ipcMain.on('rejoin', () => { if (sharing && mode === 'page') for (const id of viewers.keys()) uiCall('hostJoin', id); });
+ipcMain.on('toggle-obs', async () => {
+  if (sharing && mode === 'obs') {
+    sharing = false;
+    stopObsStreams();
+    for (const res of viewers.values()) sse(res, { type: 'paused' });
+    return sendShare();
+  }
+  if (!(await obsReady())) return ui('obs-status', 'missing');
+  uiCall('hostStop');
+  sharing = true;
+  mode = 'obs';
+  for (const res of viewers.values()) sse(res, { type: 'obs' });
+  sendShare();
+});
 ipcMain.on('toggle-share', () => {
+  if (sharing && mode === 'obs') { stopObsStreams(); sharing = false; } // switch from OBS to the page
+  mode = 'page';
   sharing = !sharing;
   if (sharing) {
     for (const [id, res] of viewers) { sse(res, { type: 'resumed' }); uiCall('hostJoin', id); }

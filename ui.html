@@ -20,8 +20,10 @@
   .pill { font-size: 13px; font-weight: 600; padding: 0 16px; border-radius: 15px; white-space: nowrap; }
   #toggle { background: #3d6fe0; color: #fff; }
   #toggle:hover:not(:disabled) { background: #5b8cff; }
-  #toggle.on { background: #8a2b2b; }
-  #toggle.on:hover { background: #a83636; }
+  #toggle.on, #obs.on { background: #8a2b2b; }
+  #toggle.on:hover, #obs.on:hover { background: #a83636; }
+  #obs { background: #34353c; }
+  #obs:hover:not(:disabled) { background: #44454e; }
   #connect { background: #34353c; }
   #connect:hover:not(:disabled) { background: #44454e; }
   #connect:disabled { opacity: .7; }
@@ -37,6 +39,7 @@
     <span id="dot"></span><span id="count"></span>
   </div>
   <button id="toggle" class="pill" title="Let others on your network watch this browser">Share</button>
+  <button id="obs" class="pill" title="Let others watch what OBS shows, with the audio sources picked in OBS (Tools > Share to LilBrowser)">Share OBS</button>
   <button id="connect" class="pill" title="Watch someone on your network who is sharing">Connect</button>
 </div>
 <script src="ui.js"></script>

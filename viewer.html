@@ -48,7 +48,7 @@ function show(text, button) {
 function refresh() {
   if (!live) return;
   if (started) { overlay.classList.add('hidden'); video.muted = false; video.play().catch(() => { started = false; refresh(); }); }
-  else show('The host is sharing their browser.', true);
+  else show(obs ? 'The host is sharing OBS.' : 'The host is sharing their browser.', true);
 }
 
 join.onclick = () => { started = true; refresh(); };
@@ -104,17 +104,90 @@ async function onOffer(sdp) {
   await fetch('/signal?id=' + id, { method: 'POST', body: JSON.stringify({ type: 'answer', sdp: p.localDescription.sdp }) });
 }
 
+// ---------- watching OBS ----------
+// What OBS shows arrives as a never-ending video file rather than a call; play it a fraction of a second behind live.
+
+let obs = null; // while watching OBS: the switch that stops it
+
+async function playLive(url, signal) {
+  const resp = await fetch(url, { signal, cache: 'no-store' });
+  if (!resp.ok) throw new Error('no stream');
+  const ms = new MediaSource();
+  video.srcObject = null;
+  video.src = URL.createObjectURL(ms);
+  await new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
+  const sb = ms.addSourceBuffer(resp.headers.get('X-Stream-Mime'));
+  const waiting = [];
+  const pump = () => {
+    if (sb.updating || !waiting.length) return;
+    const all = new Uint8Array(waiting.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of waiting) { all.set(c, at); at += c.length; }
+    waiting.length = 0;
+    sb.appendBuffer(all);
+  };
+  sb.addEventListener('updateend', pump);
+  const timer = setInterval(() => {
+    const b = video.buffered;
+    if (!b.length) return;
+    const end = b.end(b.length - 1), lag = end - video.currentTime;
+    if (lag > 1.2 || lag < 0) video.currentTime = Math.max(b.start(b.length - 1), end - 0.12);
+    else video.playbackRate = lag > 0.35 ? 1.1 : lag < 0.08 ? 0.95 : 1;
+    if (!live) { live = true; video.muted = !started; refresh(); }
+    if (video.paused) video.play().catch(() => {});
+    if (!sb.updating && video.currentTime - b.start(0) > 12) { try { sb.remove(0, video.currentTime - 6); } catch {} }
+  }, 200);
+  try {
+    const reader = resp.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      waiting.push(value);
+      pump();
+    }
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function startObs() {
+  stopObs();
+  if (pc) { pc.close(); pc = null; }
+  cursor.style.display = 'none';
+  const mine = (obs = new AbortController());
+  show('Connecting…');
+  while (obs === mine) {
+    try { await playLive('/obs/stream', mine.signal); } catch {}
+    if (obs !== mine) break;
+    live = false;
+    show('Waiting for OBS on the host…');
+    await new Promise((r) => setTimeout(r, 800));
+  }
+}
+
+function stopObs() {
+  if (!obs) return;
+  obs.abort();
+  obs = null;
+  live = false;
+  video.playbackRate = 1;
+  video.removeAttribute('src');
+  video.load();
+}
+
 let es = null;
 function connect() {
   es = new EventSource('/events');
   es.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.type === 'hello') { id = m.id; if (!m.sharing) show('The host has paused sharing.'); else show('Connecting…'); }
-    else if (m.type === 'offer') onOffer(m.sdp).catch((err) => show('Could not connect: ' + err.message));
-    else if (m.type === 'paused') { live = false; cursor.style.display = 'none'; if (pc) pc.close(); video.srcObject = null; show('The host has paused sharing.'); }
-    else if (m.type === 'resumed') show('Connecting…');
+    if (m.type === 'hello') { id = m.id; stopObs(); if (!m.sharing) show('The host has paused sharing.'); else if (m.mode === 'obs') startObs(); else show('Connecting…'); }
+    else if (m.type === 'obs') startObs();
+    else if (m.type === 'offer') { stopObs(); onOffer(m.sdp).catch((err) => show('Could not connect: ' + err.message)); }
+    else if (m.type === 'paused') { stopObs(); live = false; cursor.style.display = 'none'; if (pc) pc.close(); video.srcObject = null; show('The host has paused sharing.'); }
+    else if (m.type === 'resumed') { stopObs(); show('Connecting…'); }
   };
   es.onerror = () => {
+    stopObs();
     live = false;
     cursor.style.display = 'none';
     show('Waiting for the host… (is Shared Browser open?)');

@@ -4,7 +4,7 @@ A tiny web browser that mirrors what you see, with sound, to other computers on 
 
 ## Use it
 
-Run **Start Shared Browser.bat** on both computers (Node.js is needed for the first run).
+Run **Start Shared Browser.bat** on both computers. The first run downloads the browser engine (about 160 MB); nothing else needs installing. Run it again after updating these files, so the engine is updated too.
 
 1. On the computer you browse on, click **Share**.
 2. On the other computer, click **Connect**. It finds the sharing computer by itself and starts playing.
@@ -23,6 +23,16 @@ If the code cannot connect either, the two wifi networks are kept apart by the r
 ### Watching without the app
 
 Clicking the **watching** indicator also copies a link. Send it to the other person; it opens in any ordinary browser.
+
+## Sharing what OBS shows
+
+**Share OBS** sends OBS's finished picture instead of the browser page, with only the audio sources you pick.
+
+1. Install the OBS plugin once: run `obs-lil-share\build.ps1 -Install` with OBS closed.
+2. In OBS, open **Tools > Share to LilBrowser** and add the audio sources the other person should hear. Leave their own voice out so they do not hear themselves.
+3. In this app, click **Share OBS**. The other computer clicks **Connect** as usual.
+
+OBS only encodes while someone is watching. While they watch, the audio track chosen in the plugin (6 unless changed) holds only the picked sources; it is put back afterwards.
 
 ## Good to know
 
